@@ -4,38 +4,14 @@ import { useCachedPromise } from "@raycast/utils";
 import api from "../api";
 import moment from "moment-timezone";
 import config from "../config";
-
-interface Shift {
-  oncallName: string;
-  id: string;
-  title: string;
-  start: string;
-  end: string;
-}
-
-interface Oncall {
-  _id: string;
-  name: string;
-  users: object[];
-  layers: object[];
-}
-
-interface ActiveShift {
-  user: User;
-}
-
-interface User {
-  firstName: string;
-  lastName: string;
-  _id: string;
-  email: string;
-}
+import type { ActiveShift, NextShift, ScheduleDetail, SpectrumEntry } from "../api/oncallTypes";
+import { activeShiftsOf, describeEntry, nextShiftsOf, positionNameOf, showsPositions } from "../oncall/onCallPeople";
 
 interface FetchedData {
-  spectrum: Shift[];
-  oncall: Oncall;
-  activeShift: ActiveShift;
-  nextOncallUser: User;
+  spectrum: SpectrumEntry[];
+  oncall?: ScheduleDetail;
+  onCallNow: ActiveShift[];
+  onCallNext: NextShift[];
 }
 
 export default function OncallViewPage({ oncallId }: { oncallId: string }) {
@@ -50,19 +26,25 @@ export default function OncallViewPage({ oncallId }: { oncallId: string }) {
     ]);
 
     return {
-      spectrum: spectrumResponse.spectrum,
+      spectrum: spectrumResponse.spectrum ?? [],
       oncall: oncallResponse.oncall,
-      activeShift: oncallResponse.activeShift,
-      nextOncallUser: nextOncallResponse.nextShift,
+      onCallNow: activeShiftsOf(oncallResponse),
+      onCallNext: nextShiftsOf(nextOncallResponse),
     };
   };
 
   const { data, isLoading } = useCachedPromise<typeof fetchOncallData, [string]>(fetchOncallData, [oncallId]);
 
+  // One answer for the whole page: a schedule that names its positions names them everywhere
+  const withPositions = useMemo(
+    () => (data ? showsPositions([...data.onCallNow, ...data.onCallNext, ...data.spectrum], data.oncall) : false),
+    [data],
+  );
+
   const shiftsDividedByDay = useMemo(() => {
     if (!data) return {};
 
-    return data.spectrum.reduce((acc: Record<string, Shift[]>, shift: Shift) => {
+    return data.spectrum.reduce((acc: Record<string, SpectrumEntry[]>, shift: SpectrumEntry) => {
       const day = moment(shift.start).format("dddd, Do MMMM");
       if (!acc[day]) {
         acc[day] = [];
@@ -82,7 +64,7 @@ ${Object.entries(shiftsDividedByDay)
   .map(
     ([day, shifts]) => `
 ### ${day}
-${(shifts as Shift[]).map(createLayerMarkdown).join("\n")}
+${(shifts as SpectrumEntry[]).map(createLayerMarkdown).join("\n")}
 ---
 `,
   )
@@ -90,26 +72,32 @@ ${(shifts as Shift[]).map(createLayerMarkdown).join("\n")}
     `.trim();
   }
 
-  function createLayerMarkdown(shift: Shift): string {
-    return `\`${moment(shift.start).format("h:mm A")}\` - \`${moment(shift.end).format("h:mm A")}\`  ${shift.title} \n`;
+  function createLayerMarkdown(shift: SpectrumEntry): string {
+    const title = withPositions ? `${shift.title} · ${positionNameOf(shift)}` : shift.title;
+    return `\`${moment(shift.start).format("h:mm A")}\` - \`${moment(shift.end).format("h:mm A")}\`  ${title} \n`;
   }
 
   const metadata = useMemo(() => {
-    if (!data?.activeShift) return null;
+    if (!data || data.onCallNow.length === 0) return null;
+
+    const describe = (entry: ActiveShift | NextShift) => describeEntry(entry, withPositions);
 
     return (
       <Detail.Metadata>
         <Detail.Metadata.TagList title="Current on-call">
-          <Detail.Metadata.TagList.Item
-            color={Color.Green}
-            text={`${data.activeShift.user.firstName} ${data.activeShift.user.lastName}`}
-          />
+          {data.onCallNow.map((entry, index) => (
+            <Detail.Metadata.TagList.Item key={`now-${index}`} color={Color.Green} text={describe(entry)} />
+          ))}
         </Detail.Metadata.TagList>
-        {data.nextOncallUser && (
-          <Detail.Metadata.Label
-            title="Next on-call"
-            text={`${data.nextOncallUser.firstName} ${data.nextOncallUser.lastName}`}
-          />
+        {data.onCallNext.length === 1 && (
+          <Detail.Metadata.Label title="Next on-call" text={describe(data.onCallNext[0])} />
+        )}
+        {data.onCallNext.length > 1 && (
+          <Detail.Metadata.TagList title="Next on-call">
+            {data.onCallNext.map((entry, index) => (
+              <Detail.Metadata.TagList.Item key={`next-${index}`} text={describe(entry)} />
+            ))}
+          </Detail.Metadata.TagList>
         )}
         <Detail.Metadata.Label
           title="Members"
@@ -121,7 +109,7 @@ ${(shifts as Shift[]).map(createLayerMarkdown).join("\n")}
         />
       </Detail.Metadata>
     );
-  }, [data]);
+  }, [data, withPositions]);
 
   return (
     <Detail

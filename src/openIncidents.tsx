@@ -3,6 +3,8 @@ import { useMemo } from "react";
 import { useCachedPromise } from "@raycast/utils";
 import api from "./api";
 import config from "./config";
+import type { MyOnCallState } from "./api/oncallTypes";
+import { isUserOnCall } from "./oncall/onCallPeople";
 
 interface Incident {
   counterId: string;
@@ -10,27 +12,23 @@ interface Incident {
   status: "NACK" | "ACK" | "RES";
 }
 
-interface ActiveOncall {
-  isCurrentlyOncall: boolean;
-}
-
 interface CombinedData {
   incidents: Incident[];
-  activeOncall: { oncallData: ActiveOncall };
+  myOnCallState?: MyOnCallState;
 }
 
 const truncate = (str: string, n: number) => (str && str.length > n ? str.substring(0, n - 1) + "..." : str);
 
 export default function Command() {
   const fetchData = async (): Promise<CombinedData> => {
-    const [incidentsResponse, oncall] = await Promise.all([
+    const [incidentsResponse, myOnCallResponse] = await Promise.all([
       api.incidents.getOpenIncidents(1, 20),
       api.oncall.amIOncall(),
     ]);
 
     return {
       incidents: incidentsResponse.incidents ?? [],
-      activeOncall: oncall,
+      myOnCallState: myOnCallResponse.oncallData,
     };
   };
 
@@ -43,11 +41,7 @@ export default function Command() {
     keepPreviousData: true,
     initialData: {
       incidents: [] as Incident[],
-      activeOncall: {
-        oncallData: {
-          isCurrentlyOncall: false,
-        },
-      },
+      myOnCallState: { isCurrentlyOncall: false },
     },
   });
 
@@ -60,7 +54,7 @@ export default function Command() {
     };
   }, [data]);
 
-  const isOnCall = data?.activeOncall.oncallData.isCurrentlyOncall;
+  const isOnCall = isUserOnCall(data?.myOnCallState);
 
   return (
     <MenuBarExtra isLoading={isLoading} icon="spike-menubar.png" tooltip="Open incidents">

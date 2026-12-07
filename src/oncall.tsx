@@ -6,84 +6,109 @@ import AddOverride from "./addOverride";
 import moment from "moment-timezone";
 import shortcut from "./config/shortcut";
 import config from "./config";
-
-interface Oncall {
-  _id: string;
-  name?: string;
-  idOfOnCallPerson: string;
-  usernameOfOnCallPerson: string;
-  shifts: Shift[];
-}
+import type { ActiveShift, MyOnCallState, ScheduleListItem } from "./api/oncallTypes";
+import {
+  activeShiftsOf,
+  describeEntry,
+  entryOf,
+  firstNamesOf,
+  fullNameOf,
+  isUserOnCall,
+  myShiftOn,
+  personOf,
+  positionNameOf,
+  showsPositions,
+} from "./oncall/onCallPeople";
 
 interface User {
   _id: string;
-  username: string;
-  email: string;
-  role: string;
-  createdAt: string;
-  updatedAt: string;
-  __v: number;
-}
-
-interface Shift {
-  idOfOnCallPerson: string | undefined;
-  _id: string;
-  oncall: Oncall;
-  start: string;
-  end: string;
-  active: boolean;
-}
-
-interface ActiveOncall {
-  isCurrentlyOncall: boolean;
-  oncallData: Oncall;
 }
 
 interface ApiResponse {
   user: User;
-  oncalls: Oncall[];
-  activeOncall: ActiveOncall;
+  oncalls: ScheduleListItem[];
+  myOnCallState?: MyOnCallState;
 }
 
-const RenderShiftItem = ({ item: oncall, user, isMine }: { item: Oncall; user: User; isMine: boolean }) => {
-  const activeShift = oncall.shifts.find((shift) => shift.active);
+/**
+ * Everyone on call on a listed schedule, in position order. A list without
+ * `activeShifts` falls back to the schedule's active shift.
+ */
+const onCallNowOn = (schedule: ScheduleListItem): ActiveShift[] =>
+  activeShiftsOf({
+    activeShifts: schedule.activeShifts,
+    activeShift: schedule.activeShift ?? schedule.shifts?.find((shift) => shift.active),
+  });
+
+const isOnCallOn = (schedule: ScheduleListItem, user: User): boolean =>
+  entryOf(user._id, onCallNowOn(schedule)) !== undefined;
+
+// "Ada is on-call", or with positions "Primary: Ada, Secondary: Grace"
+function othersOnCallText(others: ActiveShift[], withPositions: boolean): string {
+  if (others.length === 0) return "";
+  if (withPositions) return others.map((entry) => describeEntry(entry, true, "first")).join(", ");
+  const firstNames = firstNamesOf(others);
+  if (!firstNames) return "";
+  return `${firstNames} ${others.length > 1 ? "are" : "is"} on-call`;
+}
+
+function ScheduleItem({
+  schedule,
+  user,
+  myOnCallState,
+}: {
+  schedule: ScheduleListItem;
+  user: User;
+  myOnCallState?: MyOnCallState;
+}) {
+  const onCallNow = onCallNowOn(schedule);
+  const withPositions = showsPositions(onCallNow, schedule);
+  const myEntry = entryOf(user._id, onCallNow);
+  const myShift = myEntry ? myShiftOn(schedule._id, user._id, myOnCallState, onCallNow) : undefined;
+  const others = onCallNow.filter((entry) => entry !== myEntry);
+  const othersText = othersOnCallText(others, withPositions);
+
+  const accessories: List.Item.Accessory[] = myEntry
+    ? [
+        {
+          tag: {
+            value: withPositions ? `You are on-call · ${positionNameOf(myEntry)}` : "You are on-call",
+            color: Color.Green,
+          },
+        },
+        ...(othersText ? [{ text: othersText }] : []),
+      ]
+    : [{ text: othersText }];
+
+  const peopleOnCall = onCallNow.map((entry) => fullNameOf(personOf(entry))).filter(Boolean);
 
   return (
     <List.Item
-      keywords={[oncall.name || "", oncall.idOfOnCallPerson || ""]}
-      title={oncall.name || "Unknown"}
-      subtitle={isMine && activeShift ? `Ends at ${moment(activeShift.end).format("h:mm A, Do MMMM")}` : ""}
-      accessories={[
-        activeShift && user && user._id === oncall.idOfOnCallPerson
-          ? {
-              tag: {
-                value: "You are on-call",
-                color: Color.Green,
-              },
-            }
-          : { text: `${oncall.usernameOfOnCallPerson ? oncall.usernameOfOnCallPerson + " is on-call" : ""}` },
-      ]}
+      keywords={[schedule.name || "", ...peopleOnCall]}
+      title={schedule.name || "Unknown"}
+      subtitle={myShift?.end ? `Ends at ${moment(myShift.end).format("h:mm A, Do MMMM")}` : ""}
+      accessories={accessories}
       actions={
         <ActionPanel>
-          <Action.Push title="Show Details" icon={Icon.Info} target={<OncallViewPage oncallId={oncall._id} />} />
-          <Action.Open icon={Icon.Globe} title="Open in Spike" target={`${config!.spike}/on-calls/${oncall._id}`} />
+          <Action.Push title="Show Details" icon={Icon.Info} target={<OncallViewPage oncallId={schedule._id} />} />
+          <Action.Open icon={Icon.Globe} title="Open in Spike" target={`${config!.spike}/on-calls/${schedule._id}`} />
           <Action.Push
             title="Add Override"
             shortcut={shortcut.ADD_OVERRIDE}
             icon={Icon.Person}
-            target={<AddOverride oncallId={oncall._id} />}
+            target={<AddOverride oncallId={schedule._id} />}
           />
         </ActionPanel>
       }
     />
   );
-};
+}
 
 export default function MyOncalls() {
   const { data, isLoading, error } = useCachedPromise<() => Promise<ApiResponse>>(
     async () => {
       try {
-        const [oncallsResponse, userResponse, activeOncallResponse] = await Promise.all([
+        const [oncallsResponse, userResponse, myOnCallResponse] = await Promise.all([
           api.oncall.getMyOncalls(),
           api.users.getUser(),
           api.oncall.amIOncall(),
@@ -92,7 +117,7 @@ export default function MyOncalls() {
         return {
           oncalls: oncallsResponse.oncalls,
           user: userResponse,
-          activeOncall: activeOncallResponse,
+          myOnCallState: myOnCallResponse.oncallData,
         };
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : "An unexpected error occurred";
@@ -126,26 +151,36 @@ export default function MyOncalls() {
 
   const user = data?.user;
   const myOncalls = data?.oncalls || [];
-  const activeOncall = data?.activeOncall;
+  const isOnCall = isUserOnCall(data?.myOnCallState);
 
   return (
     <List
-      navigationTitle={activeOncall?.isCurrentlyOncall ? "You are oncall" : "You are not oncall"}
+      navigationTitle={isOnCall ? "You are oncall" : "You are not oncall"}
       searchBarPlaceholder="Search user..."
       isLoading={isLoading}
     >
       <List.Section title="My Oncalls">
         {user &&
           myOncalls
-            .filter((oncall) => oncall.idOfOnCallPerson === user._id)
-            .map((oncall, index) => (
-              <RenderShiftItem key={`${oncall._id}-${index}`} isMine={true} item={oncall} user={user} />
+            .filter((schedule) => isOnCallOn(schedule, user))
+            .map((schedule, index) => (
+              <ScheduleItem
+                key={`${schedule._id}-${index}`}
+                schedule={schedule}
+                user={user}
+                myOnCallState={data?.myOnCallState}
+              />
             ))}
         {user &&
           myOncalls
-            .filter((oncall) => oncall.idOfOnCallPerson !== user._id)
-            .map((oncall, index) => (
-              <RenderShiftItem key={`${oncall._id}-${index}`} isMine={false} item={oncall} user={user} />
+            .filter((schedule) => !isOnCallOn(schedule, user))
+            .map((schedule, index) => (
+              <ScheduleItem
+                key={`${schedule._id}-${index}`}
+                schedule={schedule}
+                user={user}
+                myOnCallState={data?.myOnCallState}
+              />
             ))}
       </List.Section>
     </List>
