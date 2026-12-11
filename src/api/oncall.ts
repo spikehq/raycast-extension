@@ -1,4 +1,12 @@
 import apiClient from "./apiClient";
+import type {
+  ActiveShift,
+  MyOnCallResponse,
+  OnCallNext,
+  ScheduleDetailResponse,
+  ScheduleListResponse,
+  SpectrumResponse,
+} from "./oncallTypes";
 
 interface OncallOverride {
   user: string;
@@ -33,14 +41,14 @@ export const getSchedules = async (page = 1, perPage = 20) => {
  */
 
 export const getActiveSchedules = async (page = 1, perPage = 20) => {
-  const response = await apiClient.get("/oncall/all-active-on-call-shifts", {
+  const response = await apiClient.get<ActiveShift[]>("/oncall/all-active-on-call-shifts", {
     params: { page, perPage },
   });
   return response.data;
 };
 
 export const getMyOncalls = async (page = 1, perPage = 20) => {
-  const response = await apiClient.get(`/oncall`, {
+  const response = await apiClient.get<ScheduleListResponse>(`/oncall`, {
     params: { page, perPage, includes: "me" },
   });
   return response.data;
@@ -59,22 +67,22 @@ export const addOverride = async (data: OncallOverride) => {
 };
 
 export const getOncall = async (id: string) => {
-  const response = await apiClient.get(`/oncall/${id}`);
+  const response = await apiClient.get<ScheduleDetailResponse>(`/oncall/${id}`);
   return response.data;
 };
 
 export const getOncallSpectrum = async (id: string, data: object) => {
-  const response = await apiClient.post(`/oncall/${id}/spectrum`, data);
+  const response = await apiClient.post<SpectrumResponse>(`/oncall/${id}/spectrum`, data);
   return response.data;
 };
 
 export const amIOncall = async () => {
-  const response = await apiClient.get("/oncall-data");
+  const response = await apiClient.get<MyOnCallResponse>("/oncall-data");
   return response.data;
 };
 
 export const getWhoIsOncallNext = async (oncallId: string) => {
-  const response = await apiClient.get(`/oncall/${oncallId}/who-is-on-call-next`);
+  const response = await apiClient.get<OnCallNext>(`/oncall/${oncallId}/who-is-on-call-next`);
   return response.data;
 };
 
